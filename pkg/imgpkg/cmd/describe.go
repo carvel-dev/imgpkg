@@ -6,6 +6,7 @@ package cmd
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"carvel.dev/imgpkg/pkg/imgpkg/bundle"
 	"carvel.dev/imgpkg/pkg/imgpkg/internal/util"
@@ -192,9 +193,21 @@ func (p bundleTextPrinter) printAnnotations(annotations map[string]string, inden
 		}
 		sort.Strings(annotationKeys)
 		for _, key := range annotationKeys {
-			annIndentLogger.Logf("%s: %s\n", key, annotations[key])
+			annIndentLogger.Logf("%s: %s\n", key, formatAnnotationValue(key, annotations[key]))
 		}
 	}
+}
+
+func formatAnnotationValue(key, value string) string {
+	value = strings.TrimRight(value, "\n")
+	lines := strings.Split(value, "\n")
+	continuationIndent := strings.Repeat(" ", len(key)+2)
+	for i := 1; i < len(lines); i++ {
+		if lines[i] != "" {
+			lines[i] = continuationIndent + lines[i]
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 type bundleYAMLPrinter struct {
