@@ -4,7 +4,9 @@
 package v1
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	ctlbundle "carvel.dev/imgpkg/pkg/imgpkg/bundle"
 	"carvel.dev/imgpkg/pkg/imgpkg/imagedesc"
@@ -57,14 +59,40 @@ func CopyToTar(origin CopyOrigin, outputTarPath string, opts CopyOpts, reg regis
 	return ids, nil
 }
 
+func newImportRepository(repository string) (regname.Repository, error) {
+	importRepo, err := regname.NewRepository(repository)
+	if err == nil {
+		return importRepo, nil
+	}
+	if destinationIncludesTag(repository) {
+		return regname.Repository{}, errors.New("cannot specify a tag in the destination repository")
+	}
+	return regname.Repository{}, errors.New("destination repository is not valid. " +
+		"The format allowed is registry.io/some-image or registry.io:11111/some-image")
+}
+
+func destinationIncludesTag(repository string) bool {
+	lastSlash := strings.LastIndex(repository, "/")
+	lastColon := strings.LastIndex(repository, ":")
+	if lastColon < 0 || lastColon < lastSlash {
+		return false
+	}
+	if lastSlash >= 0 {
+		return true
+	}
+
+	registryLikeName := repository[:lastColon]
+	return registryLikeName != "localhost" && !strings.Contains(registryLikeName, ".")
+}
+
 // CopyToRepository copy origin image/s to a repository in a remote registry
 func CopyToRepository(origin CopyOrigin, repository string, opts CopyOpts, reg registry.Registry) (*ctlimgset.ProcessedImages, error) {
 	opts.Logger.Tracef("CopyToRepository(%s)\n", repository)
 
 	var processedImages *ctlimgset.ProcessedImages
-	importRepo, err := regname.NewRepository(repository)
+	importRepo, err := newImportRepository(repository)
 	if err != nil {
-		return nil, fmt.Errorf("Building import repository ref: %s", err)
+		return nil, err
 	}
 
 	if origin.TarPath != "" {
