@@ -4,7 +4,10 @@
 package image_test
 
 import (
+	"archive/tar"
+	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,9 +17,118 @@ import (
 
 	"carvel.dev/imgpkg/pkg/imgpkg/image"
 	"carvel.dev/imgpkg/pkg/imgpkg/internal/util"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDirImageMultiLayerOverlay(t *testing.T) {
+	layerFromFiles := func(files map[string]string) []byte {
+		var layerContents bytes.Buffer
+		tarWriter := tar.NewWriter(&layerContents)
+		for name, body := range files {
+			require.NoError(t, tarWriter.WriteHeader(&tar.Header{
+				Name:     name,
+				Mode:     0600,
+				Size:     int64(len(body)),
+				Typeflag: tar.TypeReg,
+			}))
+			_, err := tarWriter.Write([]byte(body))
+			require.NoError(t, err)
+		}
+		require.NoError(t, tarWriter.Close())
+		return layerContents.Bytes()
+	}
+	layerFromBytes := func(contents []byte) v1.Layer {
+		layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(contents)), nil
+		})
+		require.NoError(t, err)
+		return layer
+	}
+
+	baseLayer := layerFromBytes(layerFromFiles(map[string]string{
+		"config.yaml": "replicas: 1\n",
+		"legacy.yaml": "enabled: true\n",
+	}))
+	topLayer := layerFromBytes(layerFromFiles(map[string]string{
+		"config.yaml":     "replicas: 3\n",
+		".wh.legacy.yaml": "",
+	}))
+	img, err := mutate.AppendLayers(empty.Image, baseLayer, topLayer)
+	require.NoError(t, err)
+
+	outputDir := t.TempDir()
+	require.NoError(t, image.NewDirImage(outputDir, img, util.NewNoopLogger()).AsDirectory())
+
+	contents, err := os.ReadFile(filepath.Join(outputDir, "config.yaml"))
+	require.NoError(t, err)
+	assert.Equal(t, "replicas: 3\n", string(contents))
+	assert.NoFileExists(t, filepath.Join(outputDir, "legacy.yaml"))
+}
+
+func TestDirImageMultiLayerDirectoryWhiteouts(t *testing.T) {
+	layerFromFiles := func(files map[string]string) []byte {
+		var layerContents bytes.Buffer
+		tarWriter := tar.NewWriter(&layerContents)
+		for name, body := range files {
+			require.NoError(t, tarWriter.WriteHeader(&tar.Header{
+				Name:     name,
+				Mode:     0600,
+				Size:     int64(len(body)),
+				Typeflag: tar.TypeReg,
+			}))
+			_, err := tarWriter.Write([]byte(body))
+			require.NoError(t, err)
+		}
+		require.NoError(t, tarWriter.Close())
+		return layerContents.Bytes()
+	}
+	layerFromBytes := func(contents []byte) v1.Layer {
+		layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(contents)), nil
+		})
+		require.NoError(t, err)
+		return layer
+	}
+
+	t.Run("whiteout suppresses lower file in nested directory", func(t *testing.T) {
+		baseLayer := layerFromBytes(layerFromFiles(map[string]string{
+			"config/legacy.yaml": "enabled: true\n",
+			"config/keep.yaml":   "enabled: true\n",
+		}))
+		topLayer := layerFromBytes(layerFromFiles(map[string]string{
+			"config/.wh.legacy.yaml": "",
+		}))
+		img, err := mutate.AppendLayers(empty.Image, baseLayer, topLayer)
+		require.NoError(t, err)
+
+		outputDir := t.TempDir()
+		require.NoError(t, image.NewDirImage(outputDir, img, util.NewNoopLogger()).AsDirectory())
+		assert.NoFileExists(t, filepath.Join(outputDir, "config", "legacy.yaml"))
+		assert.FileExists(t, filepath.Join(outputDir, "config", "keep.yaml"))
+	})
+
+	t.Run("opaque whiteout suppresses lower directory contents", func(t *testing.T) {
+		baseLayer := layerFromBytes(layerFromFiles(map[string]string{
+			"config/lower.yaml": "enabled: true\n",
+		}))
+		topLayer := layerFromBytes(layerFromFiles(map[string]string{
+			"config/.wh..wh..opq": "",
+			"config/upper.yaml":   "enabled: true\n",
+		}))
+		img, err := mutate.AppendLayers(empty.Image, baseLayer, topLayer)
+		require.NoError(t, err)
+
+		outputDir := t.TempDir()
+		require.NoError(t, image.NewDirImage(outputDir, img, util.NewNoopLogger()).AsDirectory())
+		assert.NoFileExists(t, filepath.Join(outputDir, "config", "lower.yaml"))
+		assert.FileExists(t, filepath.Join(outputDir, "config", "upper.yaml"))
+	})
+}
 
 func TestDirImage(t *testing.T) {
 	tests := struct {

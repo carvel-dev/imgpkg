@@ -50,7 +50,7 @@ func (i *DirImage) AsDirectory() error {
 		return err
 	}
 
-	fileMap := map[string]bool{}
+	seenPaths := map[string]int{}
 
 	// we iterate through the layers in reverse order because it makes handling
 	// whiteout layers more efficient, since we can just keep track of the removed
@@ -71,7 +71,7 @@ func (i *DirImage) AsDirectory() error {
 
 		defer layerStream.Close()
 
-		err = i.writeLayer(fileMap, layerStream)
+		err = i.writeLayer(seenPaths, layerStream)
 		if err != nil {
 			return err
 		}
@@ -82,8 +82,10 @@ func (i *DirImage) AsDirectory() error {
 
 // Taken from https://github.com/concourse/registry-image-resource/blob/b5481130ad61bc74e0a74f9b00b287b3a24bab88/cmd/in/unpack.go
 
-func (i *DirImage) writeLayer(fileMap map[string]bool, stream io.Reader) error {
+func (i *DirImage) writeLayer(seenPaths map[string]int, stream io.Reader) error {
 	tarReader := tar.NewReader(stream)
+	basePath := filepath.Clean(i.dirPath)
+	layerPaths := map[string]int{}
 
 	for {
 		hdr, err := tarReader.Next()
@@ -99,21 +101,21 @@ func (i *DirImage) writeLayer(fileMap map[string]bool, stream io.Reader) error {
 
 		const (
 			whiteoutPrefix = ".wh."
+			opaqueWhiteout = ".wh..wh..opq"
 		)
 
-		if strings.HasPrefix(base, whiteoutPrefix) {
-			dir := filepath.Dir(path)
-
-			err := os.RemoveAll(filepath.Join(dir, strings.TrimPrefix(base, whiteoutPrefix)))
-			if err != nil {
-				return nil
-			}
-			fileMap[base] = true
+		if base == opaqueWhiteout {
+			layerPaths[filepath.Dir(path)] |= upperLayerChildren
 			continue
 		}
 
-		// check for a whited out parent directory
-		if inWhiteoutDir(fileMap, path) {
+		if strings.HasPrefix(base, whiteoutPrefix) {
+			whiteoutPath := filepath.Join(filepath.Dir(path), strings.TrimPrefix(base, whiteoutPrefix))
+			layerPaths[whiteoutPath] |= upperLayerExact | upperLayerChildren
+			continue
+		}
+
+		if hiddenByUpperLayer(seenPaths, basePath, path) {
 			continue
 		}
 
@@ -128,29 +130,47 @@ func (i *DirImage) writeLayer(fileMap map[string]bool, stream io.Reader) error {
 			}
 		}
 
-		fileMap[hdr.Name] = true
 		err = i.extractTarEntry(hdr, tarReader)
 		if err != nil {
 			return err
 		}
+
+		state := upperLayerExact
+		if hdr.Typeflag != tar.TypeDir {
+			state |= upperLayerChildren
+		}
+		layerPaths[path] |= state
+	}
+
+	for path, state := range layerPaths {
+		seenPaths[path] |= state
 	}
 
 	return nil
 }
 
-func inWhiteoutDir(fileMap map[string]bool, file string) bool {
-	for {
-		if file == "" {
-			return false
-		}
-		dirname := filepath.Dir(file)
-		if file == dirname {
-			return false
-		}
-		if val, ok := fileMap[dirname]; ok && val {
+const (
+	// upperLayerExact means an upper layer already provides or removes this exact path.
+	upperLayerExact = 1 << iota
+	// upperLayerChildren means an upper layer hides lower-layer descendants of this path.
+	upperLayerChildren
+)
+
+func hiddenByUpperLayer(seenPaths map[string]int, basePath, path string) bool {
+	for current := path; ; current = filepath.Dir(current) {
+		state := seenPaths[current]
+		if current == path {
+			if state&upperLayerExact != 0 {
+				return true
+			}
+		} else if state&upperLayerChildren != 0 {
 			return true
 		}
-		file = dirname
+
+		parent := filepath.Dir(current)
+		if current == basePath || parent == current {
+			return false
+		}
 	}
 }
 
