@@ -10,5 +10,5 @@ type SignatureFlags struct {
 }
 
 func (s *SignatureFlags) Set(cmd *cobra.Command) {
-	cmd.Flags().BoolVar(&s.CopyCosignSignatures, "cosign-signatures", false, "Find and copy cosign signatures for images")
+	cmd.Flags().BoolVar(&s.CopyCosignSignatures, "cosign-signatures", false, "Find and copy cosign signatures for images: cosign and sigstore OCI 1.1 referrers, or the signature tag for images without them")
 }

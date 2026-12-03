@@ -4,6 +4,7 @@
 package imageset
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -115,9 +116,39 @@ func (i *ImageSet) Import(imgOrIndexes []imagedesc.ImageOrIndex,
 		return nil, err
 	}
 
-	err = registry.MultiWrite(imageOrIndexesToWrite, i.concurrency, nil)
-	if err != nil {
-		return nil, err
+	// Registries without the referrers API keep the referrers of a subject in a tag that is read,
+	// modified and written back on every upload, so referrers of one subject go in separate rounds.
+	var referrerRounds []map[regname.Reference]regremote.Taggable
+	referrersPerSubject := map[string]int{}
+	for ref, taggable := range imageOrIndexesToWrite {
+		subject, err := subjectDigest(taggable)
+		if err != nil {
+			return nil, fmt.Errorf("reading manifest of %s: %s", ref.Name(), err)
+		}
+		if subject == "" {
+			continue
+		}
+		round := referrersPerSubject[subject]
+		referrersPerSubject[subject]++
+		if round == len(referrerRounds) {
+			referrerRounds = append(referrerRounds, map[regname.Reference]regremote.Taggable{})
+		}
+		referrerRounds[round][ref] = taggable
+		delete(imageOrIndexesToWrite, ref)
+	}
+
+	if len(imageOrIndexesToWrite) > 0 {
+		err = registry.MultiWrite(imageOrIndexesToWrite, i.concurrency, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	for _, round := range referrerRounds {
+		err = registry.MultiWrite(round, i.concurrency, nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	errChVerifyImages := make(chan error, len(imgOrIndexes))
@@ -142,6 +173,23 @@ func (i *ImageSet) Import(imgOrIndexes []imagedesc.ImageOrIndex,
 	}
 
 	return importedImages, nil
+}
+
+func subjectDigest(taggable regremote.Taggable) (string, error) {
+	raw, err := taggable.RawManifest()
+	if err != nil {
+		return "", err
+	}
+	var manifest struct {
+		Subject *regv1.Descriptor `json:"subject"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return "", err
+	}
+	if manifest.Subject == nil {
+		return "", nil
+	}
+	return manifest.Subject.Digest.String(), nil
 }
 
 func checkForAnyAsyncErrors(imgOrIndexes []imagedesc.ImageOrIndex, errCh chan error) error {
