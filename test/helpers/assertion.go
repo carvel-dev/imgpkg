@@ -6,6 +6,7 @@ package helpers
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -102,4 +103,33 @@ func (a *Assertion) ValidateCosignSignature(refs []string) {
 		err := cmd.Run()
 		assert.NoError(a.T, err, fmt.Sprintf("error: %s", stderr.String()))
 	}
+}
+
+// ValidateReferrers checks that the manifest at imgRef has exactly the expected referrers, and that each one can be pulled
+func (a *Assertion) ValidateReferrers(imgRef string, expectedDigests []string) {
+	a.T.Helper()
+
+	ref, err := name.NewDigest(imgRef)
+	require.NoError(a.T, err)
+	index, err := remote.Referrers(ref, remote.WithAuthFromKeychain(authn.DefaultKeychain))
+	require.NoError(a.T, err)
+	indexManifest, err := index.IndexManifest()
+	require.NoError(a.T, err)
+
+	var found []string
+	for _, desc := range indexManifest.Manifests {
+		found = append(found, desc.Digest.String())
+		img, err := remote.Image(ref.Context().Digest(desc.Digest.String()), remote.WithAuthFromKeychain(authn.DefaultKeychain))
+		require.NoError(a.T, err)
+		layers, err := img.Layers()
+		require.NoError(a.T, err)
+		for _, layer := range layers {
+			content, err := layer.Compressed()
+			require.NoError(a.T, err)
+			_, err = io.Copy(io.Discard, content)
+			require.NoError(a.T, err)
+			require.NoError(a.T, content.Close())
+		}
+	}
+	assert.ElementsMatch(a.T, expectedDigests, found, "referrers of %s", imgRef)
 }
