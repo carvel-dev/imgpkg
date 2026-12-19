@@ -83,6 +83,7 @@ func (f *FetchError) Add(err FetchingError) {
 // Signatures Signature fetcher
 type Signatures struct {
 	signatureFinder Finder
+	referrersFinder ReferrersFinder
 	concurrency     int
 }
 
@@ -90,6 +91,16 @@ type Signatures struct {
 func NewSignatures(finder Finder, concurrency int) *Signatures {
 	return &Signatures{
 		signatureFinder: finder,
+		concurrency:     concurrency,
+	}
+}
+
+// NewSignaturesWithReferrers constructs the Signature Fetcher that, besides the signature found by
+// the finder, also retrieves every OCI 1.1 referrer of the images
+func NewSignaturesWithReferrers(finder Finder, referrers ReferrersFinder, concurrency int) *Signatures {
+	return &Signatures{
+		signatureFinder: finder,
+		referrersFinder: referrers,
 		concurrency:     concurrency,
 	}
 }
@@ -147,25 +158,48 @@ func (s *Signatures) FetchForImageRefs(images []lockconfig.ImageRef) ([]lockconf
 			throttle.Take()
 			defer throttle.Done()
 
-			signature, err := s.signatureFinder.Signature(imgDigest)
-			if err != nil {
-				if _, ok := err.(NotFoundErr); ok {
-					return nil
-				}
-				if deniedErr, ok := err.(AccessDeniedErr); ok {
+			var found []lockconfig.ImageRef
+
+			if s.referrersFinder != nil {
+				referrers, err := s.referrersFinder.Referrers(imgDigest)
+				switch typedErr := err.(type) {
+				case nil:
+					for _, referrer := range referrers {
+						found = append(found, lockconfig.ImageRef{
+							Image:       referrer.DigestRef,
+							Annotations: map[string]string{"tag": referrer.Tag},
+						})
+					}
+				case AccessDeniedErr:
 					lock.Lock()
-					defer lock.Unlock()
-					allErrs.Add(deniedErr)
-					return nil
+					allErrs.Add(typedErr)
+					lock.Unlock()
+				default:
+					return fmt.Errorf("fetching referrers for image '%s': %s", imgDigest.Name(), err)
 				}
-				return fmt.Errorf("Fetching signature for image '%s': %s", imgDigest.Name(), err)
+			}
+
+			// cosign v3 signatures replace the .sig tag, so the tag is looked up only for images without them.
+			if len(found) == 0 {
+				signature, err := s.signatureFinder.Signature(imgDigest)
+				switch typedErr := err.(type) {
+				case nil:
+					found = append(found, lockconfig.ImageRef{
+						Image:       signature.DigestRef,
+						Annotations: map[string]string{"tag": signature.Tag},
+					})
+				case NotFoundErr:
+				case AccessDeniedErr:
+					lock.Lock()
+					allErrs.Add(typedErr)
+					lock.Unlock()
+				default:
+					return fmt.Errorf("fetching signature for image '%s': %s", imgDigest.Name(), err)
+				}
 			}
 
 			lock.Lock()
-			signatures = append(signatures, lockconfig.ImageRef{
-				Image:       signature.DigestRef,
-				Annotations: map[string]string{"tag": signature.Tag},
-			})
+			signatures = append(signatures, found...)
 			lock.Unlock()
 			return nil
 		})

@@ -514,3 +514,68 @@ func TestShallowCopyOfBundle(t *testing.T) {
 		require.NoError(t, env.Assert.ValidateImagesPresenceInRegistry([]string{imageWithDigest}))
 	})
 }
+
+func TestCopyImageWithReferrers(t *testing.T) {
+	logger := helpers.Logger{}
+
+	// returns the image, the referrers that have to be copied and the referrers of the first one
+	pushImageWithReferrers := func(env *helpers.Env, imgpkg helpers.Imgpkg) (string, []string, []string) {
+		imageDigest := env.ImageFactory.PushSimpleAppImageWithRandomFile(imgpkg, env.Image)
+		imageRef := env.Image + imageDigest
+		bundleReferrer := env.ImageFactory.AttachReferrer(imageRef, "application/vnd.dev.sigstore.bundle.v0.3+json")
+		attReferrer := env.ImageFactory.AttachReferrer(imageRef, "application/vnd.dev.cosign.artifact.att.v1+json")
+		env.ImageFactory.AttachReferrer(imageRef, "application/vnd.cncf.notary.signature")
+		nested := env.ImageFactory.AttachReferrer(env.Image+"@"+bundleReferrer, "application/vnd.dev.sigstore.bundle.v0.3+json")
+		return imageRef, []string{bundleReferrer, attReferrer}, []string{nested}
+	}
+
+	t.Run("copies cosign referrers, and their referrers, to a repository when --cosign-signatures is provided", func(t *testing.T) {
+		env := helpers.BuildEnv(t)
+		imgpkg := helpers.Imgpkg{T: t, L: logger, ImgpkgPath: env.ImgpkgPath}
+		defer env.Cleanup()
+
+		imageRef, referrers, nested := pushImageWithReferrers(env, imgpkg)
+		digest := imageRef[strings.Index(imageRef, "@"):]
+
+		logger.Section("copy image with signatures", func() {
+			imgpkg.Run([]string{"copy", "-i", imageRef, "--to-repo", env.RelocationRepo, "--cosign-signatures"})
+		})
+
+		env.Assert.ValidateReferrers(env.RelocationRepo+digest, referrers)
+		env.Assert.ValidateReferrers(env.RelocationRepo+"@"+referrers[0], nested)
+	})
+
+	t.Run("does not copy referrers when --cosign-signatures is not provided", func(t *testing.T) {
+		env := helpers.BuildEnv(t)
+		imgpkg := helpers.Imgpkg{T: t, L: logger, ImgpkgPath: env.ImgpkgPath}
+		defer env.Cleanup()
+
+		imageRef, _, _ := pushImageWithReferrers(env, imgpkg)
+		digest := imageRef[strings.Index(imageRef, "@"):]
+
+		imgpkg.Run([]string{"copy", "-i", imageRef, "--to-repo", env.RelocationRepo})
+
+		env.Assert.ValidateReferrers(env.RelocationRepo+digest, nil)
+	})
+
+	t.Run("carries cosign referrers, and their referrers, through a tar file", func(t *testing.T) {
+		env := helpers.BuildEnv(t)
+		imgpkg := helpers.Imgpkg{T: t, L: logger, ImgpkgPath: env.ImgpkgPath}
+		defer env.Cleanup()
+
+		imageRef, referrers, nested := pushImageWithReferrers(env, imgpkg)
+		digest := imageRef[strings.Index(imageRef, "@"):]
+		tarFilePath := filepath.Join(env.Assets.CreateTempFolder("image-referrers-to-tar"), "image.tar")
+
+		logger.Section("copy image with signatures to a tar", func() {
+			imgpkg.Run([]string{"copy", "-i", imageRef, "--to-tar", tarFilePath, "--cosign-signatures"})
+		})
+
+		logger.Section("import the tar", func() {
+			imgpkg.Run([]string{"copy", "--tar", tarFilePath, "--to-repo", env.RelocationRepo})
+		})
+
+		env.Assert.ValidateReferrers(env.RelocationRepo+digest, referrers)
+		env.Assert.ValidateReferrers(env.RelocationRepo+"@"+referrers[0], nested)
+	})
+}

@@ -95,7 +95,7 @@ func Describe(bundleImage string, opts DescribeOpts, registryOpts registry.Opts)
 	if !opts.IncludeCosignArtifacts {
 		signatureRetriever = signature.NewNoop()
 	} else {
-		signatureRetriever = signature.NewSignatures(signature.NewCosign(reg), opts.Concurrency)
+		signatureRetriever = signature.NewSignaturesWithReferrers(signature.NewCosign(reg), signature.NewReferrers(reg), opts.Concurrency)
 	}
 
 	return DescribeWithRegistryAndSignatureFetcher(bundleImage, opts, reg, signatureRetriever)
