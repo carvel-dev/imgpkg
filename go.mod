@@ -1,6 +1,6 @@
 module carvel.dev/imgpkg
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/awslabs/amazon-ecr-credential-helper/ecr-login v0.13.0
