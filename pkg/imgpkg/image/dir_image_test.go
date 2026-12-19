@@ -4,7 +4,10 @@
 package image_test
 
 import (
+	"archive/tar"
+	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,9 +17,92 @@ import (
 
 	"carvel.dev/imgpkg/pkg/imgpkg/image"
 	"carvel.dev/imgpkg/pkg/imgpkg/internal/util"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDirImageRejectsEntriesOutsideOutputDirectory(t *testing.T) {
+	var layerContents bytes.Buffer
+	tarWriter := tar.NewWriter(&layerContents)
+	contents := []byte("outside")
+	require.NoError(t, tarWriter.WriteHeader(&tar.Header{
+		Name:     "../../outside.txt",
+		Mode:     0600,
+		Size:     int64(len(contents)),
+		Typeflag: tar.TypeReg,
+	}))
+	_, err := tarWriter.Write(contents)
+	require.NoError(t, err)
+	require.NoError(t, tarWriter.Close())
+
+	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(layerContents.Bytes())), nil
+	})
+	require.NoError(t, err)
+	img, err := mutate.AppendLayers(empty.Image, layer)
+	require.NoError(t, err)
+
+	root := t.TempDir()
+	outputDir := filepath.Join(root, "nested", "out")
+	err = image.NewDirImage(outputDir, img, util.NewNoopLogger()).AsDirectory()
+	require.ErrorContains(t, err, "outside output directory")
+	assert.NoFileExists(t, filepath.Join(root, "outside.txt"))
+}
+
+func TestDirImageRejectsWhiteoutEntriesOutsideOutputDirectory(t *testing.T) {
+	var layerContents bytes.Buffer
+	tarWriter := tar.NewWriter(&layerContents)
+	require.NoError(t, tarWriter.WriteHeader(&tar.Header{
+		Name:     "../../.wh.outside.txt",
+		Mode:     0600,
+		Typeflag: tar.TypeReg,
+	}))
+	require.NoError(t, tarWriter.Close())
+
+	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(layerContents.Bytes())), nil
+	})
+	require.NoError(t, err)
+	img, err := mutate.AppendLayers(empty.Image, layer)
+	require.NoError(t, err)
+
+	root := t.TempDir()
+	outsidePath := filepath.Join(root, "outside.txt")
+	require.NoError(t, os.WriteFile(outsidePath, []byte("keep"), 0600))
+	outputDir := filepath.Join(root, "nested", "out")
+	err = image.NewDirImage(outputDir, img, util.NewNoopLogger()).AsDirectory()
+	require.ErrorContains(t, err, "outside output directory")
+	assert.FileExists(t, outsidePath)
+}
+
+func TestDirImageRejectsWhiteoutParentDirectoryTarget(t *testing.T) {
+	var layerContents bytes.Buffer
+	tarWriter := tar.NewWriter(&layerContents)
+	require.NoError(t, tarWriter.WriteHeader(&tar.Header{
+		Name:     ".wh...",
+		Mode:     0600,
+		Typeflag: tar.TypeReg,
+	}))
+	require.NoError(t, tarWriter.Close())
+
+	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(layerContents.Bytes())), nil
+	})
+	require.NoError(t, err)
+	img, err := mutate.AppendLayers(empty.Image, layer)
+	require.NoError(t, err)
+
+	root := t.TempDir()
+	outsidePath := filepath.Join(root, "outside.txt")
+	require.NoError(t, os.WriteFile(outsidePath, []byte("keep"), 0600))
+	outputDir := filepath.Join(root, "nested", "out")
+	err = image.NewDirImage(outputDir, img, util.NewNoopLogger()).AsDirectory()
+	require.ErrorContains(t, err, "invalid whiteout target")
+	assert.FileExists(t, outsidePath)
+}
 
 func TestDirImage(t *testing.T) {
 	tests := struct {

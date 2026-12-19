@@ -94,7 +94,10 @@ func (i *DirImage) writeLayer(fileMap map[string]bool, stream io.Reader) error {
 			return err
 		}
 
-		path := i.hydrateFilepath(hdr.Name)
+		path, err := i.hydrateFilepath(hdr.Name)
+		if err != nil {
+			return err
+		}
 		base := filepath.Base(path)
 
 		const (
@@ -102,9 +105,17 @@ func (i *DirImage) writeLayer(fileMap map[string]bool, stream io.Reader) error {
 		)
 
 		if strings.HasPrefix(base, whiteoutPrefix) {
-			dir := filepath.Dir(path)
+			target := strings.TrimPrefix(base, whiteoutPrefix)
+			if target == "" || target == "." || target == ".." {
+				return fmt.Errorf("tar entry %q has an invalid whiteout target", hdr.Name)
+			}
 
-			err := os.RemoveAll(filepath.Join(dir, strings.TrimPrefix(base, whiteoutPrefix)))
+			whiteoutPath := filepath.Join(filepath.Dir(path), target)
+			if err := i.validatePathInsideOutputDir(whiteoutPath, hdr.Name); err != nil {
+				return err
+			}
+
+			err := os.RemoveAll(whiteoutPath)
 			if err != nil {
 				return nil
 			}
@@ -157,7 +168,10 @@ func inWhiteoutDir(fileMap map[string]bool, file string) bool {
 // Taken from https://github.com/concourse/go-archive/blob/f26802964d15194bddb07bf116ea567c56af973f/tarfs/extract.go
 
 func (i *DirImage) extractTarEntry(header *tar.Header, input io.Reader) error {
-	path := i.hydrateFilepath(header.Name)
+	path, err := i.hydrateFilepath(header.Name)
+	if err != nil {
+		return err
+	}
 	mode := header.FileInfo().Mode()
 
 	// copy user permissions to group and other
@@ -172,7 +186,7 @@ func (i *DirImage) extractTarEntry(header *tar.Header, input io.Reader) error {
 		permMode = mode
 	}
 
-	err := os.MkdirAll(filepath.Dir(path), 0777)
+	err = os.MkdirAll(filepath.Dir(path), 0777)
 	if err != nil {
 		return err
 	}
@@ -239,8 +253,8 @@ func lchtimes(header *tar.Header, path string) error {
 	return nil
 }
 
-// hydrateFilepath ensures that the file is correct based on the OS.
-func (i *DirImage) hydrateFilepath(fPath string) string {
+// hydrateFilepath ensures that the file is correct based on the OS and remains inside the output directory.
+func (i *DirImage) hydrateFilepath(fPath string) (string, error) {
 	var lPath string
 	// We need to check the existance of \ type paths in the images because in previous versions of imgpkg images that
 	// were created on Windows would have the path using \ instead of the new OS-agnostic version
@@ -249,5 +263,21 @@ func (i *DirImage) hydrateFilepath(fPath string) string {
 	} else {
 		lPath = filepath.Join(strings.Split(fPath, "/")...)
 	}
-	return filepath.Join(i.dirPath, lPath)
+
+	path := filepath.Clean(filepath.Join(i.dirPath, lPath))
+	if err := i.validatePathInsideOutputDir(path, fPath); err != nil {
+		return "", err
+	}
+
+	return path, nil
+}
+
+func (i *DirImage) validatePathInsideOutputDir(path, entryName string) error {
+	basePath := filepath.Clean(i.dirPath)
+	relPath, err := filepath.Rel(basePath, filepath.Clean(path))
+	if err != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) || filepath.IsAbs(relPath) {
+		return fmt.Errorf("tar entry %q resolves outside output directory", entryName)
+	}
+
+	return nil
 }
