@@ -179,23 +179,20 @@ func (s *Signatures) FetchForImageRefs(images []lockconfig.ImageRef) ([]lockconf
 				}
 			}
 
-			// cosign v3 signatures replace the .sig tag, so the tag is looked up only for images without them.
-			if len(found) == 0 {
-				signature, err := s.signatureFinder.Signature(imgDigest)
-				switch typedErr := err.(type) {
-				case nil:
-					found = append(found, lockconfig.ImageRef{
-						Image:       signature.DigestRef,
-						Annotations: map[string]string{"tag": signature.Tag},
-					})
-				case NotFoundErr:
-				case AccessDeniedErr:
-					lock.Lock()
-					allErrs.Add(typedErr)
-					lock.Unlock()
-				default:
-					return fmt.Errorf("fetching signature for image '%s': %s", imgDigest.Name(), err)
-				}
+			signature, err := s.signatureFinder.Signature(imgDigest)
+			switch typedErr := err.(type) {
+			case nil:
+				found = append(found, lockconfig.ImageRef{
+					Image:       signature.DigestRef,
+					Annotations: map[string]string{"tag": signature.Tag},
+				})
+			case NotFoundErr:
+			case AccessDeniedErr:
+				lock.Lock()
+				allErrs.Add(typedErr)
+				lock.Unlock()
+			default:
+				return fmt.Errorf("fetching signature for image '%s': %s", imgDigest.Name(), err)
 			}
 
 			lock.Lock()

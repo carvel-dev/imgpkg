@@ -212,15 +212,13 @@ func TestSignatureRetriever_Referrers(t *testing.T) {
 	}
 	signatureTag := lockconfig.ImageRef{Image: "registry.io/repo/img@" + referrer1Digest, Annotations: map[string]string{"tag": "sha256-abc.sig"}}
 
-	t.Run("it returns the referrers and skips the cosign signature tag", func(t *testing.T) {
-		finder := withSignatureTag()
-		referrers := &fakeReferrersFinder{refs: []imageset.UnprocessedImageRef{{DigestRef: "registry.io/repo/img@" + referrer2Digest}}}
+	t.Run("it returns the cosign signature tag alongside an attestation referrer", func(t *testing.T) {
+		attestation := &fakeReferrersFinder{refs: []imageset.UnprocessedImageRef{{DigestRef: "registry.io/repo/img@" + referrer2Digest}}}
 
-		found, err := signature.NewSignaturesWithReferrers(finder, referrers, 2).FetchForImageRefs(images)
+		found, err := signature.NewSignaturesWithReferrers(withSignatureTag(), attestation, 2).FetchForImageRefs(images)
 		require.NoError(t, err)
 
-		assert.Equal(t, []lockconfig.ImageRef{{Image: "registry.io/repo/img@" + referrer2Digest, Annotations: map[string]string{"tag": ""}}}, found)
-		assert.Zero(t, finder.SignatureCallCount())
+		assert.Equal(t, []lockconfig.ImageRef{{Image: "registry.io/repo/img@" + referrer2Digest, Annotations: map[string]string{"tag": ""}}, signatureTag}, found)
 	})
 
 	t.Run("it returns the cosign signature tag when the image has no referrers", func(t *testing.T) {

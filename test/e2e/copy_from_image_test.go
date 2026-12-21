@@ -545,6 +545,23 @@ func TestCopyImageWithReferrers(t *testing.T) {
 		env.Assert.ValidateReferrers(env.RelocationRepo+"@"+referrers[0], nested)
 	})
 
+	t.Run("copies the signature tag of an image that also has an attestation referrer", func(t *testing.T) {
+		env := helpers.BuildEnv(t)
+		imgpkg := helpers.Imgpkg{T: t, L: logger, ImgpkgPath: env.ImgpkgPath}
+		defer env.Cleanup()
+
+		imageDigest := env.ImageFactory.PushSimpleAppImageWithRandomFile(imgpkg, env.Image)
+		imageRef := env.Image + imageDigest
+		signatureTag := env.ImageFactory.SignImage(imageRef)
+		attReferrer := env.ImageFactory.AttachReferrer(imageRef, "application/vnd.dev.cosign.artifact.att.v1+json")
+
+		imgpkg.Run([]string{"copy", "-i", imageRef, "--to-repo", env.RelocationRepo, "--cosign-signatures"})
+
+		env.Assert.ValidateReferrers(env.RelocationRepo+imageDigest, []string{attReferrer})
+		require.NoError(t, env.Assert.ValidateImagesPresenceInRegistry([]string{env.RelocationRepo + ":" + signatureTag}))
+		env.Assert.ValidateCosignSignature([]string{env.RelocationRepo + imageDigest})
+	})
+
 	t.Run("does not copy referrers when --cosign-signatures is not provided", func(t *testing.T) {
 		env := helpers.BuildEnv(t)
 		imgpkg := helpers.Imgpkg{T: t, L: logger, ImgpkgPath: env.ImgpkgPath}
