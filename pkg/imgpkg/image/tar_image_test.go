@@ -4,6 +4,11 @@
 package image_test
 
 import (
+	"archive/tar"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -39,6 +44,43 @@ func TestTarImage(t *testing.T) {
 			require.Equal(t, "sha256:089e70ad64b18b82c0a30a7cdbe20fbda1ba2406f04ec97faedbe4a6cc5f46e9", d.String())
 		}
 	})
+}
+
+func TestTarImageKeepsPermissionsOfEachFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("folder permissions are not supported on windows")
+	}
+
+	folder := t.TempDir()
+	expected := map[string]os.FileMode{".": 0755, "open": 0755, "private": 0700}
+	for name, mode := range expected {
+		path := filepath.Join(folder, name)
+		require.NoError(t, os.MkdirAll(path, mode))
+		require.NoError(t, os.Chmod(path, mode))
+	}
+
+	img, err := image.NewTarImage([]string{folder}, nil, testLogger{}, true).AsFileImage(nil)
+	require.NoError(t, err)
+	defer img.Remove()
+
+	layers, err := img.Layers()
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
+	layer, err := layers[0].Uncompressed()
+	require.NoError(t, err)
+	defer layer.Close()
+
+	actual := map[string]os.FileMode{}
+	tarReader := tar.NewReader(layer)
+	for {
+		header, err := tarReader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		actual[filepath.Clean(header.Name)] = header.FileInfo().Mode().Perm()
+	}
+	require.Equal(t, expected, actual)
 }
 
 type testLogger struct{}
