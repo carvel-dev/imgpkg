@@ -1237,3 +1237,56 @@ images:
 		assert.Contains(t, errOut, "Expected bundle flag when copying a bundle (hint: Use -b instead of -i for bundles)")
 	})
 }
+
+func TestCopyBundleWithReferrers(t *testing.T) {
+	logger := helpers.Logger{}
+
+	setup := func(t *testing.T, env *helpers.Env, imgpkg helpers.Imgpkg) (bundleDigest, imageDigest string, bundleReferrers, imageReferrers []string) {
+		imageDigest = env.ImageFactory.PushSimpleAppImageWithRandomFile(imgpkg, env.Image)
+		imageDigestRef := env.Image + imageDigest
+		imageReferrers = []string{
+			env.ImageFactory.AttachReferrer(imageDigestRef, "application/vnd.dev.sigstore.bundle.v0.3+json"),
+			env.ImageFactory.AttachReferrer(imageDigestRef, "application/vnd.dev.cosign.artifact.att.v1+json"),
+		}
+
+		imageLockYAML := fmt.Sprintf(`---
+apiVersion: imgpkg.carvel.dev/v1alpha1
+kind: ImagesLock
+images:
+- image: %s
+`, imageDigestRef)
+		bundleDir := env.BundleFactory.CreateBundleDir(helpers.BundleYAML, imageLockYAML)
+		out := imgpkg.Run([]string{"push", "--tty", "-b", env.Image, "-f", bundleDir})
+		bundleDigest = fmt.Sprintf("@%s", helpers.ExtractDigest(t, out))
+		bundleReferrers = []string{env.ImageFactory.AttachReferrer(env.Image+bundleDigest, "application/vnd.dev.sigstore.bundle.v0.3+json")}
+		return bundleDigest, imageDigest, bundleReferrers, imageReferrers
+	}
+
+	t.Run("copies the referrers of the bundle and its images to a repository", func(t *testing.T) {
+		env := helpers.BuildEnv(t)
+		imgpkg := helpers.Imgpkg{T: t, L: logger, ImgpkgPath: env.ImgpkgPath}
+		defer env.Cleanup()
+
+		bundleDigest, imageDigest, bundleReferrers, imageReferrers := setup(t, env, imgpkg)
+
+		imgpkg.Run([]string{"copy", "-b", env.Image + bundleDigest, "--to-repo", env.RelocationRepo, "--cosign-signatures"})
+
+		env.Assert.ValidateReferrers(env.RelocationRepo+bundleDigest, bundleReferrers)
+		env.Assert.ValidateReferrers(env.RelocationRepo+imageDigest, imageReferrers)
+	})
+
+	t.Run("carries the referrers of the bundle and its images through a tar file", func(t *testing.T) {
+		env := helpers.BuildEnv(t)
+		imgpkg := helpers.Imgpkg{T: t, L: logger, ImgpkgPath: env.ImgpkgPath}
+		defer env.Cleanup()
+
+		bundleDigest, imageDigest, bundleReferrers, imageReferrers := setup(t, env, imgpkg)
+		tarFilePath := filepath.Join(env.Assets.CreateTempFolder("bundle-referrers-to-tar"), "bundle.tar")
+
+		imgpkg.Run([]string{"copy", "-b", env.Image + bundleDigest, "--to-tar", tarFilePath, "--cosign-signatures"})
+		imgpkg.Run([]string{"copy", "--tar", tarFilePath, "--to-repo", env.RelocationRepo})
+
+		env.Assert.ValidateReferrers(env.RelocationRepo+bundleDigest, bundleReferrers)
+		env.Assert.ValidateReferrers(env.RelocationRepo+imageDigest, imageReferrers)
+	})
+}

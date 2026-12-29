@@ -75,6 +75,7 @@ type DescribeOpts struct {
 	Logger                 bundle.Logger
 	Concurrency            int
 	IncludeCosignArtifacts bool
+	IncludeCosignReferrers bool
 	Layers                 bool
 }
 
@@ -92,9 +93,12 @@ func Describe(bundleImage string, opts DescribeOpts, registryOpts registry.Opts)
 	}
 
 	var signatureRetriever SignatureFetcher
-	if !opts.IncludeCosignArtifacts {
+	switch {
+	case !opts.IncludeCosignArtifacts:
 		signatureRetriever = signature.NewNoop()
-	} else {
+	case opts.IncludeCosignReferrers:
+		signatureRetriever = signature.NewSignaturesWithReferrers(signature.NewCosign(reg), signature.NewReferrers(reg), opts.Concurrency)
+	default:
 		signatureRetriever = signature.NewSignatures(signature.NewCosign(reg), opts.Concurrency)
 	}
 

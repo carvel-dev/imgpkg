@@ -369,6 +369,27 @@ func (r *SimpleRegistry) Digest(ref regname.Reference) (regv1.Hash, error) {
 	return desc.Digest, nil
 }
 
+// Referrers Retrieve the descriptors of the manifests that have the provided digest as their subject.
+// Uses the OCI 1.1 referrers API and falls back to the referrers tag schema when the registry does not support it.
+func (r *SimpleRegistry) Referrers(digest regname.Digest) (*regv1.IndexManifest, error) {
+	if err := r.validateRef(digest); err != nil {
+		return nil, err
+	}
+	overriddenRef, err := regname.NewDigest(digest.String(), r.refOpts...)
+	if err != nil {
+		return nil, err
+	}
+	opts, err := r.readOpts(overriddenRef)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := regremote.Referrers(overriddenRef, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return idx.IndexManifest()
+}
+
 // Image Retrieve the regv1.Image struct for an Image reference
 func (r *SimpleRegistry) Image(ref regname.Reference) (regv1.Image, error) {
 	if err := r.validateRef(ref); err != nil {

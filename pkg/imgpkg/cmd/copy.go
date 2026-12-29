@@ -128,7 +128,7 @@ func (c *CopyOptions) Run() error {
 
 	var signatureRetriever v1.SignatureFetcher
 	if c.SignatureFlags.CopyCosignSignatures {
-		signatureRetriever = signature.NewSignatures(signature.NewCosign(reg), c.Concurrency)
+		signatureRetriever = signature.NewSignaturesWithReferrers(signature.NewCosign(reg), signature.NewReferrers(reg), c.Concurrency)
 	} else {
 		signatureRetriever = signature.NewNoop()
 	}

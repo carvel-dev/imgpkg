@@ -1113,3 +1113,36 @@ origin: %s%s
 		})
 	})
 }
+
+func TestDescribe_CosignReferrers(t *testing.T) {
+	env := helpers.BuildEnv(t)
+	imgpkg := helpers.Imgpkg{T: t, L: helpers.Logger{}, ImgpkgPath: env.ImgpkgPath}
+	defer env.Cleanup()
+
+	imageDigest := env.ImageFactory.PushSimpleAppImageWithRandomFile(imgpkg, env.Image)
+	referrerDigest := env.ImageFactory.AttachReferrer(env.Image+imageDigest, "application/vnd.dev.sigstore.bundle.v0.3+json")
+	imageLockYAML := fmt.Sprintf(`---
+apiVersion: imgpkg.carvel.dev/v1alpha1
+kind: ImagesLock
+images:
+- image: %s%s
+`, env.Image, imageDigest)
+	bundleDir := env.BundleFactory.CreateBundleDir(helpers.BundleYAML, imageLockYAML)
+	out := imgpkg.Run([]string{"push", "--tty", "-b", env.Image, "-f", bundleDir})
+	bundleRef := fmt.Sprintf("%s@%s", env.Image, helpers.ExtractDigest(t, out))
+
+	t.Run("leaves referrers out by default", func(t *testing.T) {
+		stdout := imgpkg.Run([]string{"describe", "-b", bundleRef, "-o", "yaml"})
+		assert.NotContains(t, stdout, referrerDigest)
+	})
+
+	t.Run("lists referrers with --cosign-referrers", func(t *testing.T) {
+		stdout := imgpkg.Run([]string{"describe", "-b", bundleRef, "-o", "yaml", "--cosign-referrers"})
+		assert.Contains(t, stdout, referrerDigest)
+	})
+
+	t.Run("rejects --cosign-referrers without --cosign-artifacts", func(t *testing.T) {
+		_, err := imgpkg.RunWithOpts([]string{"describe", "-b", bundleRef, "--cosign-referrers", "--cosign-artifacts=false"}, helpers.RunOpts{AllowError: true})
+		require.ErrorContains(t, err, "--cosign-referrers requires --cosign-artifacts")
+	})
+}

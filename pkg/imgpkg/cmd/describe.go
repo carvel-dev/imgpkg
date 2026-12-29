@@ -32,6 +32,7 @@ type DescribeOptions struct {
 	OutputType             string
 	Layers                 bool
 	IncludeCosignArtifacts bool
+	IncludeCosignReferrers bool
 }
 
 // NewDescribeOptions constructor for building a DescribeOptions, holding values derived via flags
@@ -56,6 +57,7 @@ func NewDescribeCmd(o *DescribeOptions) *cobra.Command {
 	cmd.Flags().StringVarP(&o.OutputType, "output-type", "o", "text", "Type of output possible values: [text, yaml]")
 	cmd.Flags().BoolVarP(&o.Layers, "layers", "", false, "Retrieve image layers info")
 	cmd.Flags().BoolVar(&o.IncludeCosignArtifacts, "cosign-artifacts", true, "Retrieve cosign artifact information")
+	cmd.Flags().BoolVar(&o.IncludeCosignReferrers, "cosign-referrers", false, "Also retrieve cosign and sigstore OCI 1.1 referrers, where cosign v3 stores signatures (needs --cosign-artifacts)")
 	return cmd
 }
 
@@ -74,6 +76,7 @@ func (d *DescribeOptions) Run() error {
 			Logger:                 levelLogger,
 			Concurrency:            d.Concurrency,
 			IncludeCosignArtifacts: d.IncludeCosignArtifacts,
+			IncludeCosignReferrers: d.IncludeCosignReferrers,
 			Layers:                 d.Layers,
 		},
 		d.RegistryFlags.AsRegistryOpts())
@@ -102,6 +105,9 @@ func (d *DescribeOptions) validateFlags() error {
 	}
 	if outputType == "" {
 		return fmt.Errorf("--output-type can only have the following values: [text, yaml]")
+	}
+	if d.IncludeCosignReferrers && !d.IncludeCosignArtifacts {
+		return fmt.Errorf("--cosign-referrers requires --cosign-artifacts")
 	}
 	return nil
 }
